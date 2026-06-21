@@ -513,6 +513,57 @@ body.resizing .sidebar-resizer::before {
   justify-content: flex-end;
 }
 
+.use-case-picker {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.use-case-picker[data-locked="true"] .use-case-chip {
+  cursor: default;
+}
+
+.use-case-picker-hint {
+  font-size: 11px;
+  color: var(--text-dim);
+  margin-left: 4px;
+}
+
+.use-case-chip {
+  appearance: none;
+  background: transparent;
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.use-case-chip:hover {
+  color: var(--text);
+  border-color: var(--text-dim);
+}
+
+.use-case-chip[aria-checked="true"] {
+  background: rgba(245, 165, 36, 0.14);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.use-case-chip[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.use-case-chip[aria-disabled="true"]:not([aria-checked="true"]):hover {
+  color: var(--text-dim);
+  border-color: var(--border);
+}
+
 .reference-preview {
   display: flex;
   align-items: center;

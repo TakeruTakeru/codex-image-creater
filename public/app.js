@@ -1,5 +1,15 @@
 // codex-image-creater frontend (vanilla, no build step)
 
+// サーバー側 USE_CASES と id を合わせること (src/codex/prompts.ts)。
+// フロントは id/label のみ持つ (prompt 本体はサーバー)。
+const USE_CASES = [
+  { id: "free", label: "自由" },
+  { id: "app_icon", label: "アイコン" },
+  { id: "blog_thumb", label: "ブログサムネ" },
+  { id: "upscale", label: "高画質化" },
+];
+const USE_CASE_STORAGE_KEY = "useCaseId";
+
 const state = {
   threads: [],
   activeThreadId: null,
@@ -7,6 +17,9 @@ const state = {
   referenceUpload: null, // {id, url}
   generatingByThread: new Set(),
   progress: new Map(), // generationId -> {started, completed, failed, total, lastStatus}
+  // 現在の picker 選択値。スレッドが locked ならそのスレッドの useCaseId、
+  // 未 lock なら前回値 (localStorage) もしくは "free"
+  useCaseId: localStorage.getItem("useCaseId") || "free",
 };
 
 const el = {
@@ -31,6 +44,7 @@ const el = {
   lightboxImg: document.getElementById("lightbox-img"),
   lightboxClose: document.getElementById("lightbox-close"),
   sidebarResizer: document.getElementById("sidebar-resizer"),
+  useCasePicker: document.getElementById("use-case-picker"),
 };
 
 // ---------- Sidebar resize ----------
@@ -219,7 +233,42 @@ function renderThread(detail) {
   for (const g of detail.generations) {
     el.generations.appendChild(renderGeneration(g));
   }
+  renderUseCasePicker();
   scrollToBottom();
+}
+
+// ユースケース picker を描画する。スレッドが locked (useCaseId が確定) なら
+// その chip を選択 + 全 chip を disabled に。未 lock なら state.useCaseId を選択状態にする。
+function renderUseCasePicker() {
+  const picker = el.useCasePicker;
+  if (!picker) return;
+  const locked = state.activeThread?.useCaseId ?? null;
+  const selected = locked ?? state.useCaseId;
+  picker.dataset.locked = locked ? "true" : "false";
+  picker.innerHTML = "";
+  for (const uc of USE_CASES) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "use-case-chip";
+    btn.setAttribute("role", "radio");
+    btn.dataset.useCaseId = uc.id;
+    btn.textContent = uc.label;
+    btn.setAttribute("aria-checked", uc.id === selected ? "true" : "false");
+    if (locked) btn.setAttribute("aria-disabled", "true");
+    btn.addEventListener("click", () => {
+      if (locked) return;
+      state.useCaseId = uc.id;
+      localStorage.setItem(USE_CASE_STORAGE_KEY, uc.id);
+      renderUseCasePicker();
+    });
+    picker.appendChild(btn);
+  }
+  if (locked) {
+    const hint = document.createElement("span");
+    hint.className = "use-case-picker-hint";
+    hint.textContent = "このスレッドの用途は確定済み";
+    picker.appendChild(hint);
+  }
 }
 
 function startThreadRename() {
@@ -415,7 +464,7 @@ async function submitGenerate(e) {
   const prompt = el.promptInput.value.trim();
   if (!prompt) return;
 
-  const body = { prompt };
+  const body = { prompt, useCaseId: state.useCaseId };
   if (state.referenceUpload) body.referenceUploadId = state.referenceUpload.id;
   else if (state.referenceImageId) body.referenceImageId = state.referenceImageId;
 
@@ -431,6 +480,12 @@ async function submitGenerate(e) {
     clearReference();
     state.activeThread = await api("GET", `/api/threads/${state.activeThreadId}`);
     renderThread(state.activeThread);
+    // スレッド側で use_case が lock されたので、サイドバーの該当スレッドにも反映しておく
+    // (次回 selectThread で picker が disabled になる)
+    const t = state.threads.find((x) => x.id === state.activeThreadId);
+    if (t && !t.useCaseId && state.activeThread.useCaseId) {
+      t.useCaseId = state.activeThread.useCaseId;
+    }
     // タイトルは AI が非同期で付けるので、SSE の threadRenamed で反映される。
     attachSse(generationId);
   } catch (err) {
