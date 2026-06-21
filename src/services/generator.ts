@@ -12,7 +12,12 @@ import {
   prepareReferenceForCodex,
 } from "./storage.js";
 import { getCodexClient, type ImageGenerationItem, type TurnObserver } from "../codex/client.js";
-import { formatUseCaseDirective, getUseCase, type UseCase } from "../codex/prompts.js";
+import {
+  formatUseCaseDirective,
+  getUseCase,
+  VARIATION_HINTS,
+  type UseCase,
+} from "../codex/prompts.js";
 import type { GenerationRow, ImageRow, ThreadRow, UploadRow } from "../types.js";
 
 export interface KickoffParams {
@@ -212,7 +217,7 @@ interface RunParams {
 }
 
 async function runGeneration(p: RunParams): Promise<void> {
-  const { threadId, codexThreadId, generationId, userPrompt, referencePngPath, imageIds, useCase } = p;
+  const { threadId, generationId, userPrompt, referencePngPath, imageIds, useCase } = p;
 
   // 画像生成と並行して AI タイトルも作る。画像のほうが基本長いので大抵 done より先に終わる。
   const titlePromise: Promise<void> = p.shouldAutoTitle
@@ -229,16 +234,13 @@ async function runGeneration(p: RunParams): Promise<void> {
     ]);
   };
 
-  // === Path 1: codex (image_gen ツールで 4 枚並列生成、進捗を SSE で stream) ===
+  // === Path 1: codex を 4 並列で叩く (1 thread = 1 image)。
+  // 過去は同一 thread で逐次 4 枚出させてたが、ephemeral thread を 4 本同時に立てて
+  // 体感 ~4× 速くする。多様性は VARIATION_HINTS で各 worker に異なる軸を割って担保。
   const codex = getCodexClient();
-  if (codex && codexThreadId) {
+  if (codex) {
     try {
       await fs.mkdir(imageDir(threadId, generationId), { recursive: true });
-
-      // codex の item id ↔ 我々のスロット (idx) を到着順で割り当て
-      const codexIdToSlot = new Map<string, number>();
-      let nextSlot = 0;
-      const variants: string[] = [];
 
       const setGenerating = db.prepare(
         `UPDATE images SET status = 'generating' WHERE id = ?`,
@@ -248,67 +250,10 @@ async function runGeneration(p: RunParams): Promise<void> {
       );
       const setFail = db.prepare(`UPDATE images SET status = 'failed', error = ? WHERE id = ?`);
 
-      const observer: TurnObserver = {
-        onImageStarted(item) {
-          if (nextSlot >= 4) return;
-          const idx = nextSlot++;
-          codexIdToSlot.set(item.id, idx);
-          const imageId = imageIds[idx];
-          setGenerating.run(imageId);
-          sse.push(generationId, { type: "started", imageId, idx });
-        },
-        onImageCompleted(item) {
-          let idx = codexIdToSlot.get(item.id);
-          if (idx === undefined) {
-            // start を取り逃した場合のフォールバック
-            if (nextSlot >= 4) return;
-            idx = nextSlot++;
-            codexIdToSlot.set(item.id, idx);
-          }
-          const imageId = imageIds[idx];
-          if (item.revisedPrompt) variants[idx] = item.revisedPrompt;
-          // codex 0.141+ は savedPath を返さず result に base64 PNG を埋め込む。
-          // 旧版互換のため savedPath があればそれを優先コピーする。
-          const inlinePng = !item.savedPath ? decodeBase64Png(item.result) : null;
-          if (!item.savedPath && !inlinePng) {
-            const detail = item.result ? item.result.slice(0, 200) : "no image data";
-            setFail.run(detail, imageId);
-            sse.push(generationId, { type: "error", imageId, idx, message: "no image data" });
-            return;
-          }
-          try {
-            const dest = imagePath(threadId, generationId, idx);
-            if (item.savedPath) {
-              fsSync.copyFileSync(item.savedPath, dest);
-            } else {
-              fsSync.writeFileSync(dest, inlinePng!);
-            }
-            setOk.run(dest, null, null, imageId);
-            sse.push(generationId, { type: "complete", imageId, idx });
-          } catch (err) {
-            const msg = (err as Error).message;
-            setFail.run(msg, imageId);
-            sse.push(generationId, { type: "error", imageId, idx, message: msg });
-          }
-        },
-        onAgentMessage(text) {
-          // 簡易プログレス: agent が一言喋ったらそのままユーザーに見せる
-          if (text && nextSlot < 4) {
-            sse.push(generationId, {
-              type: "progress",
-              imageId: imageIds[Math.min(nextSlot, 3)],
-              idx: Math.min(nextSlot, 3),
-              message: text.slice(0, 200),
-            });
-          }
-        },
-      };
-
       const priorContext = buildPriorContext(threadId, generationId);
       const useCaseDirective = formatUseCaseDirective(useCase);
 
-      // 参照画像はトークン節約のため codex に渡す直前で短辺 1024 / JPG q85 に再エンコード。
-      // 原本 (UI 表示用 PNG) は触らず、temp ファイルは turn 終了後に必ず削除する。
+      // 参照画像は 1 度だけ最適化して 4 worker で共有する。
       let codexRefPath: string | undefined;
       let cleanupRef: (() => Promise<void>) | null = null;
       if (referencePngPath) {
@@ -324,24 +269,98 @@ async function runGeneration(p: RunParams): Promise<void> {
         }
       }
 
-      let activeCodexThreadId: string;
+      const variants: string[] = new Array(4);
+
+      // 各スロット固定の observer を作る。codex item id ↔ slot のマッピングは不要
+      // (1 thread = 1 image = 1 slot なので)。
+      const makeObserver = (idx: number): TurnObserver => {
+        const imageId = imageIds[idx];
+        return {
+          onImageStarted() {
+            setGenerating.run(imageId);
+            sse.push(generationId, { type: "started", imageId, idx });
+          },
+          onImageCompleted(item) {
+            if (item.revisedPrompt) variants[idx] = item.revisedPrompt;
+            const inlinePng = !item.savedPath ? decodeBase64Png(item.result) : null;
+            if (!item.savedPath && !inlinePng) {
+              const detail = item.result ? item.result.slice(0, 200) : "no image data";
+              setFail.run(detail, imageId);
+              sse.push(generationId, { type: "error", imageId, idx, message: "no image data" });
+              return;
+            }
+            try {
+              const dest = imagePath(threadId, generationId, idx);
+              if (item.savedPath) {
+                fsSync.copyFileSync(item.savedPath, dest);
+              } else {
+                fsSync.writeFileSync(dest, inlinePng!);
+              }
+              setOk.run(dest, null, null, imageId);
+              sse.push(generationId, { type: "complete", imageId, idx });
+            } catch (err) {
+              const msg = (err as Error).message;
+              setFail.run(msg, imageId);
+              sse.push(generationId, { type: "error", imageId, idx, message: msg });
+            }
+          },
+          onAgentMessage(text) {
+            if (text) {
+              sse.push(generationId, {
+                type: "progress",
+                imageId,
+                idx,
+                message: text.slice(0, 200),
+              });
+            }
+          },
+        };
+      };
+
       try {
-        ({ threadId: activeCodexThreadId } = await codex.runImageGenerationTurn(
-          codexThreadId,
-          userPrompt,
-          codexRefPath,
-          observer,
-          priorContext,
-          useCaseDirective || undefined,
-        ));
+        await Promise.all(
+          [0, 1, 2, 3].map(async (idx) => {
+            const imageId = imageIds[idx];
+            try {
+              const { item } = await codex.runSingleImageTurn({
+                userPrompt,
+                referenceLocalImagePath: codexRefPath,
+                observer: makeObserver(idx),
+                priorContextText: priorContext,
+                useCaseDirective: useCaseDirective || undefined,
+                variantHint: VARIATION_HINTS[idx],
+              });
+              // codex が image_gen を呼ばずに turn を完走した稀ケースのフォロー。
+              // (observer の onImageCompleted が走らないので、ここで failed に倒す)
+              if (!item) {
+                const row = db
+                  .prepare<[string], { status: string }>(`SELECT status FROM images WHERE id = ?`)
+                  .get(imageId);
+                if (row && row.status !== "complete" && row.status !== "failed") {
+                  setFail.run("codex worker produced no image", imageId);
+                  sse.push(generationId, {
+                    type: "error",
+                    imageId,
+                    idx,
+                    message: "codex worker produced no image",
+                  });
+                }
+              }
+            } catch (err) {
+              // 1 worker の例外は他を巻き込まずに failed として記録するだけ
+              const msg = (err as Error).message || "unknown error";
+              const row = db
+                .prepare<[string], { status: string }>(`SELECT status FROM images WHERE id = ?`)
+                .get(imageId);
+              if (row && row.status !== "complete" && row.status !== "failed") {
+                setFail.run(msg, imageId);
+                sse.push(generationId, { type: "error", imageId, idx, message: msg });
+              }
+            }
+          }),
+        );
       } finally {
         if (cleanupRef) await cleanupRef();
-      }
-      if (activeCodexThreadId !== codexThreadId) {
-        db.prepare(`UPDATE threads SET codex_thread_id = ? WHERE id = ?`).run(
-          activeCodexThreadId,
-          threadId,
-        );
       }
 
       // 取れた variants を保存 (空きは元プロンプトで埋め)
@@ -351,23 +370,6 @@ async function runGeneration(p: RunParams): Promise<void> {
         JSON.stringify(finalVariants),
         generationId,
       );
-
-      // codex が 4 枚出さなかった場合: 残ったスロットは failed に
-      for (let i = nextSlot; i < 4; i++) {
-        const imageId = imageIds[i];
-        const row = db
-          .prepare<[string], { status: string }>(`SELECT status FROM images WHERE id = ?`)
-          .get(imageId);
-        if (row && row.status !== "complete" && row.status !== "failed") {
-          setFail.run("codex produced fewer than 4 images", imageId);
-          sse.push(generationId, {
-            type: "error",
-            imageId,
-            idx: i,
-            message: "codex produced fewer than 4 images",
-          });
-        }
-      }
 
       const completedCount = db
         .prepare<[string], { c: number }>(

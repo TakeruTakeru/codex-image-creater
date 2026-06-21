@@ -1,6 +1,10 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { config } from "../config.js";
-import { IMAGE_GENERATION_INSTRUCTIONS, TITLE_GEN_INSTRUCTIONS } from "./prompts.js";
+import {
+  IMAGE_GENERATION_INSTRUCTIONS,
+  SINGLE_IMAGE_INSTRUCTIONS,
+  TITLE_GEN_INSTRUCTIONS,
+} from "./prompts.js";
 
 // 軽量な JSON-RPC over stdio クライアント。codex app-server は 1 行 1 JSON のフレーミング。
 
@@ -208,6 +212,56 @@ class CodexClient {
     const threadId: string | undefined = res?.thread?.id;
     if (!threadId) throw new Error("thread/start returned no thread id");
     return threadId;
+  }
+
+  // 並列生成: 使い捨て codex thread を 1 本立てて、1 枚だけ生成させる。
+  // 同じプロンプトでこの関数を 4 並列に呼ぶことで、4 thread が各 1 枚を同時生成する。
+  // 戻り値の item が null の場合は「codex thread は完走したが image_gen を呼ばなかった」ケース
+  // (rare だが variation hint を無視するなどで発生しうる)。
+  async runSingleImageTurn(opts: {
+    userPrompt: string;
+    referenceLocalImagePath?: string;
+    observer?: TurnObserver;
+    priorContextText?: string;
+    useCaseDirective?: string;
+    variantHint?: string;
+  }): Promise<{ item: ImageGenerationItem | null; threadId: string }> {
+    await this.ensureStarted();
+
+    // ephemeral thread を 1 本だけ起こす
+    const res = (await this.request("thread/start", {
+      developerInstructions: SINGLE_IMAGE_INSTRUCTIONS,
+      sandbox: "read-only",
+      approvalPolicy: "never",
+    })) as any;
+    const threadId: string | undefined = res?.thread?.id;
+    if (!threadId) throw new Error("thread/start (single image) returned no thread id");
+
+    const parts: string[] = [];
+    if (opts.priorContextText) {
+      parts.push(opts.priorContextText);
+      parts.push("");
+    }
+    if (opts.useCaseDirective) {
+      parts.push(opts.useCaseDirective);
+      parts.push("");
+    }
+    if (opts.variantHint) {
+      parts.push(`Variation hint for this thread (you are one of four parallel workers): ${opts.variantHint}`);
+      parts.push("");
+    }
+    parts.push(`User brief: ${opts.userPrompt}`);
+    parts.push("");
+    parts.push("Produce EXACTLY ONE image now using your image generation tool.");
+    const wrappedPrompt = parts.join("\n");
+
+    const input: Array<Record<string, unknown>> = [{ type: "text", text: wrappedPrompt }];
+    if (opts.referenceLocalImagePath) {
+      input.push({ type: "localImage", path: opts.referenceLocalImagePath });
+    }
+
+    const result = await this.executeTurn(threadId, input, opts.observer);
+    return { item: result.imageItems[0] ?? null, threadId };
   }
 
   // 使い捨ての codex スレッドを立てて、ユーザーのプロンプトから短いタイトルを生成する。

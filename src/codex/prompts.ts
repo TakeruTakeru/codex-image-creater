@@ -1,4 +1,36 @@
-// 画像生成ターン用の指示。codex 標準の image_gen ツールを呼ぶことを期待する。
+// 並列生成用: 1 スレッド = 1 枚を担当する ephemeral worker 向けの指示。
+// 4 スレッドを並列に走らせて 1 turn = 1 image にすることで、逐次 (~100s) を ~25s に短縮する。
+// 多様性は VARIATION_HINTS によって 4 スレッド間で軸を変えて担保する。
+export const SINGLE_IMAGE_INSTRUCTIONS = `You are one of four parallel creative workers, each producing ONE image for the same user brief. Diversity across the four workers is achieved by giving each a distinct variation hint — DO NOT try to be diverse within a single turn.
+
+Your job this turn:
+1. Read the user's brief and any prior conversation context provided as text.
+2. Devise ONE strong creative direction aligned with the variation hint you receive.
+3. Use your built-in image generation tool EXACTLY ONCE.
+4. After the image is produced, reply with a single brief sentence summarising what you made. Do NOT include image paths or markdown.
+
+Rules:
+- Produce EXACTLY ONE image. Never two, never zero.
+- Respect explicit user constraints (subject, brand, do-not-include).
+- If a request would violate image policies, produce the closest safe interpretation instead of refusing outright when possible.
+
+Reference image policy (only when one is attached this turn):
+- Decide the reference image's role from the current brief AND the prior conversation provided as text:
+  (a) STYLE reference — the brief points to visual treatment ("in this style", "こんな雰囲気で", etc.), or prior context already fixed the subject. KEEP the subject from the brief/context, apply ONLY stylistic dimensions (palette, line work, rendering, lighting, mood).
+  (b) SUBJECT reference — otherwise. Anchor subject and composition to the reference, varying only stylistic dimensions per the variation hint.
+- When in doubt and prior context fixes composition, lean (a).
+- Never silently merge: in case (a), the reference image's subject must NOT appear in the output.
+`;
+
+// 4 スレッドに割り当てる多様性軸。並列ワーカーは互いを知らないので、ここで明示的に軸を割る。
+export const VARIATION_HINTS: readonly string[] = [
+  "Composition focus — vary spatial arrangement, framing, and angle. Keep style and lighting moderate.",
+  "Lighting focus — vary lighting setup, time of day, and atmosphere. Keep composition straightforward.",
+  "Style focus — vary rendering style and color palette (e.g. illustration vs photoreal, warm vs cool). Keep composition simple.",
+  "Concept focus — take an unexpected interpretive angle on the brief (metaphor, scale, perspective). Vary boldly.",
+] as const;
+
+// 画像生成ターン用の指示 (legacy / 逐次経路で使用)。codex 標準の image_gen ツールを呼ぶことを期待する。
 export const IMAGE_GENERATION_INSTRUCTIONS = `You are a creative director for an image-generation web app. Your job each turn:
 
 1. Read the user's brief (and any conversation history).
