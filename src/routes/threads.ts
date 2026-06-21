@@ -41,6 +41,7 @@ export default async function threadsRoutes(app: FastifyInstance): Promise<void>
       name,
       created_at: createdAt,
       archived_at: null,
+      use_case: null,
     });
   });
 
@@ -190,6 +191,7 @@ function serializeThreadSummary(t: ThreadRow): Record<string, unknown> {
     name: t.name,
     createdAt: t.created_at,
     codexThreadId: t.codex_thread_id,
+    useCaseId: t.use_case ?? null,
   };
 }
 

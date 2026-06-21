@@ -19,8 +19,10 @@ export default async function uploadRoutes(app: FastifyInstance): Promise<void> 
 
     let pngBuf: Buffer;
     try {
+      // 上限 1024 で十分: codex (= OpenAI vision) は 512px タイル単位で課金され、
+      // 内部的にも 768〜1024 程度までしか参照しない。2048 で持っても無駄にトークンが膨らむだけ。
       pngBuf = await sharp(buf)
-        .resize({ width: 2048, height: 2048, fit: "inside", withoutEnlargement: true })
+        .resize({ width: 1024, height: 1024, fit: "inside", withoutEnlargement: true })
         .png()
         .toBuffer();
     } catch (err) {

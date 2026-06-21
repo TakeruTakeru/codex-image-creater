@@ -5,12 +5,14 @@ import {
   kickoffGeneration,
   type ReferenceImageSource,
 } from "../services/generator.js";
+import { getUseCase } from "../codex/prompts.js";
 import type { GenerationRow, ImageRow } from "../types.js";
 
 interface GenerateBody {
   prompt: string;
   referenceUploadId?: string | null;
   referenceImageId?: string | null;
+  useCaseId?: string | null;
 }
 
 export default async function generationRoutes(app: FastifyInstance): Promise<void> {
@@ -38,11 +40,14 @@ export default async function generationRoutes(app: FastifyInstance): Promise<vo
         };
       }
 
+      const useCase = getUseCase(req.body?.useCaseId);
+
       try {
         const { generationId, threadName } = await kickoffGeneration({
           threadId: req.params.id,
           userPrompt: prompt,
           referenceImageSource,
+          useCase,
         });
         return { generationId, threadName };
       } catch (err) {
