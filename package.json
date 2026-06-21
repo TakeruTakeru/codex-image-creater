@@ -1,0 +1,47 @@
+{
+  "name": "codex-image-creater",
+  "version": "0.1.0",
+  "description": "Creator-focused image generation web app: text (+ optional reference image) → 4 images via codex app-server, pick one, iterate.",
+  "type": "module",
+  "license": "MIT",
+  "author": "TakeruTakeru",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TakeruTakeru/codex-image-creater.git"
+  },
+  "homepage": "https://github.com/TakeruTakeru/codex-image-creater#readme",
+  "bugs": {
+    "url": "https://github.com/TakeruTakeru/codex-image-creater/issues"
+  },
+  "keywords": [
+    "codex",
+    "image-generation",
+    "fastify",
+    "sse",
+    "openai"
+  ],
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "start": "tsx src/server.ts",
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@fastify/multipart": "^9.0.1",
+    "@fastify/static": "^8.0.3",
+    "better-sqlite3": "^11.5.0",
+    "dotenv": "^16.4.5",
+    "fastify": "^5.1.0",
+    "openai": "^4.73.0",
+    "sharp": "^0.33.5"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/node": "^22.9.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.6.3"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
