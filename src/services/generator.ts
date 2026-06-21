@@ -5,14 +5,21 @@ import { config } from "../config.js";
 import * as sse from "../sse.js";
 import * as locks from "../locks.js";
 import { generateImage } from "./openaiImages.js";
-import { writeImagePng, imageDir, imagePath } from "./storage.js";
+import {
+  writeImagePng,
+  imageDir,
+  imagePath,
+  prepareReferenceForCodex,
+} from "./storage.js";
 import { getCodexClient, type ImageGenerationItem, type TurnObserver } from "../codex/client.js";
+import { formatUseCaseDirective, getUseCase, type UseCase } from "../codex/prompts.js";
 import type { GenerationRow, ImageRow, ThreadRow, UploadRow } from "../types.js";
 
 export interface KickoffParams {
   threadId: string;
   userPrompt: string;
   referenceImageSource: ReferenceImageSource | null;
+  useCase: UseCase;
 }
 
 export type ReferenceImageSource =
@@ -25,7 +32,7 @@ export interface KickoffResult {
 }
 
 export async function kickoffGeneration(params: KickoffParams): Promise<KickoffResult> {
-  const { threadId, userPrompt, referenceImageSource } = params;
+  const { threadId, userPrompt, referenceImageSource, useCase } = params;
 
   const thread = db
     .prepare<[string], ThreadRow>(`SELECT * FROM threads WHERE id = ? AND archived_at IS NULL`)
@@ -101,6 +108,10 @@ export async function kickoffGeneration(params: KickoffParams): Promise<KickoffR
     .get(threadId)?.c ?? 0;
   const shouldAutoTitle = priorCount === 0 && /^Thread /.test(thread.name);
 
+  // スレッドの use_case が未確定 (NULL) ならこのターンで lock する。
+  // 既に確定済みなら request の値は無視してスレッドの値を採用 (タンパー防止)。
+  const lockedUseCaseId = thread.use_case ?? useCase.id;
+
   const imageIds: string[] = [];
   db.transaction(() => {
     insertGen.run(
@@ -117,7 +128,13 @@ export async function kickoffGeneration(params: KickoffParams): Promise<KickoffR
       imageIds.push(id);
       insertImg.run(id, generationId, i, createdAt);
     }
+    if (thread.use_case == null) {
+      db.prepare(`UPDATE threads SET use_case = ? WHERE id = ?`).run(lockedUseCaseId, threadId);
+    }
   })();
+
+  // 確定後の useCase で実行 (request の値ではなく lockedUseCaseId を使う)
+  const effectiveUseCase = lockedUseCaseId === useCase.id ? useCase : getUseCase(lockedUseCaseId);
 
   runGeneration({
     threadId,
@@ -127,6 +144,7 @@ export async function kickoffGeneration(params: KickoffParams): Promise<KickoffR
     referencePngPath,
     imageIds,
     shouldAutoTitle,
+    useCase: effectiveUseCase,
   }).finally(() => locks.release(threadId));
 
   return { generationId, threadName: thread.name };
@@ -190,10 +208,11 @@ interface RunParams {
   referencePngPath: string | null;
   imageIds: string[];
   shouldAutoTitle: boolean;
+  useCase: UseCase;
 }
 
 async function runGeneration(p: RunParams): Promise<void> {
-  const { threadId, codexThreadId, generationId, userPrompt, referencePngPath, imageIds } = p;
+  const { threadId, codexThreadId, generationId, userPrompt, referencePngPath, imageIds, useCase } = p;
 
   // 画像生成と並行して AI タイトルも作る。画像のほうが基本長いので大抵 done より先に終わる。
   const titlePromise: Promise<void> = p.shouldAutoTitle
@@ -285,12 +304,39 @@ async function runGeneration(p: RunParams): Promise<void> {
         },
       };
 
-      const { threadId: activeCodexThreadId } = await codex.runImageGenerationTurn(
-        codexThreadId,
-        userPrompt,
-        referencePngPath ?? undefined,
-        observer,
-      );
+      const priorContext = buildPriorContext(threadId, generationId);
+      const useCaseDirective = formatUseCaseDirective(useCase);
+
+      // 参照画像はトークン節約のため codex に渡す直前で短辺 1024 / JPG q85 に再エンコード。
+      // 原本 (UI 表示用 PNG) は触らず、temp ファイルは turn 終了後に必ず削除する。
+      let codexRefPath: string | undefined;
+      let cleanupRef: (() => Promise<void>) | null = null;
+      if (referencePngPath) {
+        try {
+          const prepared = await prepareReferenceForCodex(referencePngPath);
+          codexRefPath = prepared.path;
+          cleanupRef = prepared.cleanup;
+        } catch (err) {
+          console.warn(
+            `[generator] reference prep failed, sending original: ${(err as Error).message}`,
+          );
+          codexRefPath = referencePngPath;
+        }
+      }
+
+      let activeCodexThreadId: string;
+      try {
+        ({ threadId: activeCodexThreadId } = await codex.runImageGenerationTurn(
+          codexThreadId,
+          userPrompt,
+          codexRefPath,
+          observer,
+          priorContext,
+          useCaseDirective || undefined,
+        ));
+      } finally {
+        if (cleanupRef) await cleanupRef();
+      }
       if (activeCodexThreadId !== codexThreadId) {
         db.prepare(`UPDATE threads SET codex_thread_id = ? WHERE id = ?`).run(
           activeCodexThreadId,
@@ -347,6 +393,7 @@ async function runGeneration(p: RunParams): Promise<void> {
     userPrompt,
     referencePngPath,
     imageIds,
+    useCase,
   });
   await awaitTitleBeforeDone();
   sse.push(generationId, { type: "done", generationId });
@@ -358,12 +405,18 @@ interface FallbackParams {
   userPrompt: string;
   referencePngPath: string | null;
   imageIds: string[];
+  useCase: UseCase;
 }
 
 async function fallbackOpenAI(p: FallbackParams): Promise<void> {
-  const { threadId, generationId, userPrompt, referencePngPath, imageIds } = p;
+  const { threadId, generationId, userPrompt, referencePngPath, imageIds, useCase } = p;
 
-  const variants = [userPrompt, userPrompt, userPrompt, userPrompt];
+  // ユースケースの promptPrefix を userPrompt の前に織り込む (Path 2 は単発呼び出しなので
+  // "Use case:" セクション形式は使わず prompt 本文に直接含める)。
+  const merged = useCase.promptPrefix
+    ? `${useCase.promptPrefix}\n\n${userPrompt}`
+    : userPrompt;
+  const variants = [merged, merged, merged, merged];
   db.prepare(`UPDATE generations SET variants_json = ? WHERE id = ?`).run(
     JSON.stringify(variants),
     generationId,
@@ -376,16 +429,21 @@ async function fallbackOpenAI(p: FallbackParams): Promise<void> {
     `UPDATE images SET status = 'failed', error = ? WHERE id = ?`,
   );
 
+  // size=auto の時は parseSize に渡せないので null/null で記録する。
+  const dims: [number | null, number | null] =
+    useCase.aspect === "auto" ? [null, null] : parseSize(useCase.aspect);
+
   await Promise.all(
     imageIds.map(async (imageId, idx) => {
       try {
         const result = await generateImage({
           prompt: variants[idx],
           referencePngPath: referencePngPath ?? undefined,
+          size: useCase.aspect,
+          quality: useCase.quality,
         });
         const filePath = await writeImagePng(threadId, generationId, idx, result.b64);
-        const [w, h] = parseSize(config.imageSize);
-        updateOk.run(filePath, w, h, imageId);
+        updateOk.run(filePath, dims[0], dims[1], imageId);
         sse.push(generationId, { type: "complete", imageId, idx });
       } catch (err) {
         const msg = (err as Error).message || "unknown error";
@@ -416,6 +474,58 @@ function parseSize(size: string): [number, number] {
   const m = size.match(/^(\d+)x(\d+)$/);
   if (!m) return [1024, 1024];
   return [parseInt(m[1], 10), parseInt(m[2], 10)];
+}
+
+// このスレッドの過去 turn (現在の generation を除く) を、codex に渡すテキスト履歴に整形する。
+// codex thread のメモリが生きていれば冗長だが、明示することで応答の一貫性が上がり、
+// codex thread が再起動で消えたケースでも DB から context を復元できる。
+function buildPriorContext(threadId: string, currentGenerationId: string): string | undefined {
+  const prior = db
+    .prepare<[string, string], GenerationRow>(
+      `SELECT * FROM generations WHERE thread_id = ? AND id != ? ORDER BY created_at ASC`,
+    )
+    .all(threadId, currentGenerationId);
+  if (prior.length === 0) return undefined;
+
+  // 直近 8 ターンだけ含める (token 抑制)
+  const recent = prior.slice(-8);
+  const lines: string[] = [
+    "Prior conversation in this thread (oldest first). Treat selected variants as the user's intent so far:",
+  ];
+  recent.forEach((g, i) => {
+    const turnNo = prior.length - recent.length + i + 1;
+    lines.push(`Turn ${turnNo}:`);
+    lines.push(`  Brief: ${truncate(g.user_prompt, 240)}`);
+    if (g.selected_image_id) {
+      const img = db
+        .prepare<[string], ImageRow>(`SELECT * FROM images WHERE id = ?`)
+        .get(g.selected_image_id);
+      if (img) {
+        const variants = parseVariants(g.variants_json);
+        const v = variants[img.idx] ?? g.user_prompt;
+        lines.push(`  Selected: variant #${img.idx + 1} — ${truncate(v, 240)}`);
+      }
+    }
+  });
+  lines.push("");
+  lines.push(
+    "Carry over stylistic decisions implied by prior selections unless the new brief overrides them.",
+  );
+  return lines.join("\n");
+}
+
+function parseVariants(json: string): string[] {
+  try {
+    const v = JSON.parse(json);
+    return Array.isArray(v) ? v.map((x) => String(x)) : [];
+  } catch {
+    return [];
+  }
+}
+
+function truncate(s: string, max: number): string {
+  if (s.length <= max) return s;
+  return s.slice(0, max - 1) + "…";
 }
 
 export class HttpError extends Error {

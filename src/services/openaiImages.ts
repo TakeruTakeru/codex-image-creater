@@ -2,12 +2,15 @@ import OpenAI from "openai";
 import fs from "node:fs";
 import { toFile } from "openai/uploads";
 import { config } from "../config.js";
+import type { ImageAspect, ImageQuality } from "../codex/prompts.js";
 
 const client = new OpenAI({ apiKey: config.openaiApiKey });
 
 interface GenerateOpts {
   prompt: string;
   referencePngPath?: string | null;
+  size?: ImageAspect;
+  quality?: ImageQuality;
 }
 
 interface GenerateResult {
@@ -40,12 +43,14 @@ export async function generateImage(opts: GenerateOpts): Promise<GenerateResult>
 }
 
 async function callOnce(opts: GenerateOpts): Promise<GenerateResult> {
+  const size = (opts.size ?? config.imageSize) as ImageAspect;
+  const quality = opts.quality ?? config.imageQuality;
   const params = {
     model: config.imageModel,
     prompt: opts.prompt,
     n: 1,
-    size: config.imageSize as "1024x1024" | "1024x1536" | "1536x1024",
-    quality: config.imageQuality,
+    size,
+    quality,
   };
 
   let res: Awaited<ReturnType<typeof client.images.generate>>;

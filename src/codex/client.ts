@@ -228,15 +228,34 @@ class CodexClient {
 
   // codex agent に 4 枚の画像生成を依頼し、turn 完了時の imageGenerationThreadItem を返す。
   // codex 側でスレッドが失われていた場合 (server 再起動など) は新規 thread を立て直す。
+  // priorContextText: 過去 turn の brief / 選択 variant を要約したテキスト。
+  //   - 同一 codex thread が生きていれば冗長だが、選択を明示できるので応答が安定する
+  //   - codex thread を作り直したケースでは、これが唯一の履歴ソースになる
+  // useCaseDirective: スレッドのユースケース (アイコン / ブログサムネ等) に基づく
+  //   制約指示。free の場合は空文字を渡せば従来挙動 (何も注入しない) になる。
   async runImageGenerationTurn(
     threadId: string,
     userPrompt: string,
     referenceLocalImagePath?: string,
     observer?: TurnObserver,
+    priorContextText?: string,
+    useCaseDirective?: string,
   ): Promise<{ items: ImageGenerationItem[]; threadId: string }> {
     await this.ensureStarted();
 
-    const wrappedPrompt = `User brief: ${userPrompt}\n\nProduce exactly 4 distinct images now using your image generation tool.`;
+    const parts: string[] = [];
+    if (priorContextText) {
+      parts.push(priorContextText);
+      parts.push("");
+    }
+    if (useCaseDirective) {
+      parts.push(useCaseDirective);
+      parts.push("");
+    }
+    parts.push(`User brief: ${userPrompt}`);
+    parts.push("");
+    parts.push("Produce exactly 4 distinct images now using your image generation tool.");
+    const wrappedPrompt = parts.join("\n");
     const input: Array<Record<string, unknown>> = [{ type: "text", text: wrappedPrompt }];
     if (referenceLocalImagePath) {
       input.push({ type: "localImage", path: referenceLocalImagePath });
