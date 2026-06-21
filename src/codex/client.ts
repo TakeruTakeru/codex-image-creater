@@ -252,6 +252,14 @@ class CodexClient {
       parts.push(useCaseDirective);
       parts.push("");
     }
+    // 参照画像 + 過去文脈の組み合わせは「テイスト参考」のことが多いが、確定はできない。
+    // baseline instructions の Reference image policy をその場で再喚起してダメ押しする。
+    if (referenceLocalImagePath && priorContextText) {
+      parts.push(
+        "A reference image is attached. Apply the Reference image policy: decide STYLE vs SUBJECT from the brief and the prior conversation. If STYLE, keep the composition from the prior conversation and apply only the reference's visual treatment; do NOT copy its subject. If SUBJECT, anchor composition to the reference and vary only stylistic dimensions.",
+      );
+      parts.push("");
+    }
     parts.push(`User brief: ${userPrompt}`);
     parts.push("");
     parts.push("Produce exactly 4 distinct images now using your image generation tool.");

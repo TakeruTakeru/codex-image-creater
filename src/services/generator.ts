@@ -494,8 +494,12 @@ function buildPriorContext(threadId: string, currentGenerationId: string): strin
   ];
   recent.forEach((g, i) => {
     const turnNo = prior.length - recent.length + i + 1;
+    const isLatest = i === recent.length - 1;
+    // 直近 1 ターンの brief は構図の根拠になるので truncate しない。
+    // それ以前は 600 文字まで広げて、末尾の構図ディテールが落ちないようにする。
+    const briefText = isLatest ? g.user_prompt : truncate(g.user_prompt, 600);
     lines.push(`Turn ${turnNo}:`);
-    lines.push(`  Brief: ${truncate(g.user_prompt, 240)}`);
+    lines.push(`  Brief: ${briefText}`);
     if (g.selected_image_id) {
       const img = db
         .prepare<[string], ImageRow>(`SELECT * FROM images WHERE id = ?`)
@@ -509,7 +513,7 @@ function buildPriorContext(threadId: string, currentGenerationId: string): strin
   });
   lines.push("");
   lines.push(
-    "Carry over stylistic decisions implied by prior selections unless the new brief overrides them.",
+    "Composition continuity: when the new brief does not redefine the subject or composition, treat the most recent brief above as the canonical composition. A reference image attached in a follow-up turn is typically a style/aesthetic sample rather than a new subject — apply only its visual treatment and keep the prior composition.",
   );
   return lines.join("\n");
 }
