@@ -61,6 +61,25 @@ scripts/     検証用 PoC (本番未使用)
 - **画像が 1 枚ずつしか進まない**: codex app-server は 1 ターン内で `image_gen` を **逐次** に呼ぶ仕様。4 枚で 90〜120 秒かかるのは正常。
 - **ループバック以外からアクセスしたい**: デフォルトの `HOST=127.0.0.1` は意図的なセキュアデフォルト。LAN 上の別端末からアクセスしたい場合のみ `HOST=0.0.0.0` を設定する (認証は無いのでネットワーク前提を必ず確認)。
 
+## 出先のスマホから使う (任意)
+
+自分専用に「自宅 Mac で常駐 → 外出先のスマホから使う」運用にしたい場合、[Tailscale](https://tailscale.com/) が一番ラク。コードはいじらず、ループバック設定のまま外出先から繋がる。
+
+```bash
+# Mac 側
+brew install --cask tailscale            # アプリでログイン
+tailscale serve --bg --https=443 http://127.0.0.1:3000
+caffeinate -i npm run start              # スリープ抑止しつつ起動
+```
+
+スマホ側は App Store / Play から Tailscale を入れて同じアカウントでログインし、`tailscale serve status` で表示された `https://<mac-name>.<tailnet>.ts.net` をブラウザで開く。
+
+- 公開 URL は **Tailnet 内からのみ解決可能** (世界からは見えない)
+- 認証は Tailscale アカウントが担当 (他人は URL を知っていても弾かれる)
+- HTTPS 証明書も自動
+
+注意: Mac がスリープすると当然落ちる。`caffeinate` を使うか、システム設定で自動スリープを無効化する。
+
 ## 設計メモ
 
 codex app-server を扱う上でのハマりどころ・設計判断は [`CLAUDE.md`](./CLAUDE.md) に詳しく書いてある。コントリビュート時は一読推奨。
