@@ -17,7 +17,8 @@ db.exec(`
     codex_thread_id TEXT,
     name TEXT NOT NULL,
     created_at INTEGER NOT NULL,
-    archived_at INTEGER
+    archived_at INTEGER,
+    use_case TEXT
   );
 
   CREATE TABLE IF NOT EXISTS generations (
@@ -53,6 +54,13 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_generations_thread ON generations(thread_id);
   CREATE INDEX IF NOT EXISTS idx_images_generation ON images(generation_id);
 `);
+
+// 既存 DB 用の冪等 migration: threads に use_case 列を追加 (新規 DB では CREATE 時に作られている)
+try {
+  db.exec(`ALTER TABLE threads ADD COLUMN use_case TEXT`);
+} catch (err) {
+  if (!/duplicate column/i.test((err as Error).message)) throw err;
+}
 
 // クラッシュ復旧: 起動時に取り残された pending を failed に
 db.prepare(

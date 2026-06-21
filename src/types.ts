@@ -6,6 +6,7 @@ export interface ThreadRow {
   name: string;
   created_at: number;
   archived_at: number | null;
+  use_case: string | null;
 }
 
 export interface GenerationRow {
