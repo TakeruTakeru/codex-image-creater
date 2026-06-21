@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>codex image creater</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <aside class="sidebar">
+      <header class="sidebar-header">
+        <h1>codex<span class="dot">.</span>image</h1>
+        <button id="new-thread" class="btn btn-primary" type="button">+ 新しいスレッド</button>
+      </header>
+      <nav id="thread-list" class="thread-list" aria-label="threads"></nav>
+      <footer class="sidebar-footer">
+        <span id="codex-status" class="codex-status" title="codex app-server の状態">codex …</span>
+      </footer>
+    </aside>
+
+    <div
+      id="sidebar-resizer"
+      class="sidebar-resizer"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="サイドバーの幅を調整"
+      tabindex="0"
+    ></div>
+
+    <main class="main">
+      <section id="empty-state" class="empty-state">
+        <h2>スレッドを作って画像生成を始めましょう</h2>
+        <p>テキスト（必要なら参照画像も）から 4 枚を並列生成し、選んだ 1 枚をベースに改善を続けられます。</p>
+      </section>
+
+      <section id="thread-view" class="thread-view hidden">
+        <header class="thread-header">
+          <h2 id="thread-name" title="クリックで名前を変更" tabindex="0"></h2>
+          <div class="thread-header-actions">
+            <button id="archive-thread" class="btn btn-ghost" type="button" title="一覧から非表示にします (データは残ります)">アーカイブ</button>
+            <button id="delete-thread" class="btn btn-ghost btn-danger" type="button" title="このスレッドと画像を完全に削除します">破棄</button>
+          </div>
+        </header>
+
+        <div id="generations" class="generations"></div>
+
+        <form id="compose" class="compose" autocomplete="off">
+          <div id="reference-preview" class="reference-preview hidden">
+            <img id="reference-img" alt="reference" />
+            <button type="button" id="clear-reference" class="btn btn-ghost btn-sm">参照を解除</button>
+          </div>
+          <textarea
+            id="prompt-input"
+            placeholder="作りたい画像を説明…  (Cmd/Ctrl+Enter で送信)"
+            rows="3"
+            required
+          ></textarea>
+          <div class="compose-actions">
+            <label class="btn btn-ghost">
+              + 参照画像
+              <input id="upload-input" type="file" accept="image/*" hidden />
+            </label>
+            <button id="generate-btn" type="submit" class="btn btn-primary">4 枚生成</button>
+          </div>
+        </form>
+      </section>
+    </main>
+
+    <template id="generation-template">
+      <article class="generation">
+        <header class="gen-header">
+          <div class="gen-parent-ref hidden">
+            <img class="gen-parent-thumb" alt="参照元の画像" />
+            <span class="gen-parent-label">この画像から</span>
+          </div>
+          <p class="gen-prompt"></p>
+          <div class="gen-meta-row">
+            <span class="gen-meta"></span>
+            <span class="gen-progress"></span>
+          </div>
+          <p class="gen-status"></p>
+        </header>
+        <div class="gen-grid">
+          <div class="tile" data-idx="0"><div class="tile-inner"></div></div>
+          <div class="tile" data-idx="1"><div class="tile-inner"></div></div>
+          <div class="tile" data-idx="2"><div class="tile-inner"></div></div>
+          <div class="tile" data-idx="3"><div class="tile-inner"></div></div>
+        </div>
+      </article>
+    </template>
+
+    <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="画像プレビュー">
+      <button id="lightbox-close" class="lightbox-close" type="button" aria-label="閉じる">×</button>
+      <img id="lightbox-img" alt="" />
+    </div>
+
+    <script src="/app.js" type="module"></script>
+  </body>
+</html>
