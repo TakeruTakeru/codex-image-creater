@@ -13,6 +13,71 @@ Rules:
 - If a request would violate image policies, produce the closest safe interpretation instead of refusing outright when possible.
 `;
 
+// === Use Case ===
+
+export type ImageAspect = "1024x1024" | "1024x1536" | "1536x1024" | "auto";
+export type ImageQuality = "low" | "medium" | "high";
+
+export interface UseCase {
+  id: string;
+  label: string;
+  aspect: ImageAspect;
+  quality: ImageQuality;
+  promptPrefix: string; // codex / OpenAI 両 path に注入する英語の指示文
+}
+
+export const USE_CASES: readonly UseCase[] = [
+  {
+    id: "free",
+    label: "自由",
+    aspect: "1024x1024",
+    quality: "medium",
+    promptPrefix: "",
+  },
+  {
+    id: "app_icon",
+    label: "アイコン",
+    aspect: "1024x1024",
+    quality: "high",
+    promptPrefix:
+      "Square app icon. Centered single subject, flat or subtle gradient style, clean white or near-white background, generous safe margins around the subject, no text and no letters. Must remain recognizable when scaled down to 64×64 px.",
+  },
+  {
+    id: "blog_thumb",
+    label: "ブログサムネ",
+    aspect: "1536x1024",
+    quality: "medium",
+    promptPrefix:
+      "Editorial blog/article thumbnail in landscape. Clear single focal subject, photo or illustration feel, readable when scaled to roughly 320 px wide, no embedded text or captions.",
+  },
+  {
+    id: "upscale",
+    label: "高画質化",
+    aspect: "auto",
+    quality: "high",
+    promptPrefix:
+      "Enhance the reference image: sharpen fine details, denoise, restore clarity and texture fidelity. Preserve the original subject, composition, color palette, and aspect ratio exactly. Do not add new elements, do not crop, do not restyle.",
+  },
+] as const;
+
+export const DEFAULT_USE_CASE_ID = "free";
+
+export function getUseCase(id: string | null | undefined): UseCase {
+  if (!id) return USE_CASES[0];
+  return USE_CASES.find((u) => u.id === id) ?? USE_CASES[0];
+}
+
+// codex の wrappedPrompt 中、priorContext と "User brief:" の間に挟むセクションを組み立てる。
+// free の場合は空文字を返し、呼び出し側で何も挿入しない。
+export function formatUseCaseDirective(useCase: UseCase): string {
+  if (!useCase.promptPrefix) return "";
+  return [
+    `Use case: ${useCase.label} (id: ${useCase.id}).`,
+    `Constraints: ${useCase.promptPrefix}`,
+    `Apply these constraints to all 4 variations; vary only attributes the constraints do not fix.`,
+  ].join("\n");
+}
+
 // スレッドのタイトル生成用の指示。テキストのみで短い 1 行タイトルを返させる。
 export const TITLE_GEN_INSTRUCTIONS = `あなたは画像生成 SPA のスレッドに短いタイトルを付けるアシスタントです。
 ユーザーが入力した画像生成プロンプトを受け取り、そのプロンプトの主題を表す日本語のタイトルを 1 行だけ返してください。
